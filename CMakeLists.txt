@@ -37,6 +37,33 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(preloader_android)
 
+# Minsa native hooking SDK (inline/PLT/GOT hooks, signatures, logger, ...).
+# The repository ships headers + prebuilt libminsa.so and has NO CMake build,
+# so we only populate the sources instead of add_subdirectory. Its bundled
+# CMake config points at a path that does not exist in the repo, hence the
+# imported target below. Pinned to a commit SHA: the repo has no tags.
+FetchContent_Declare(
+    minsa
+    GIT_REPOSITORY https://github.com/nexcaise/minsa.git
+    GIT_TAG f1966b88d18725d6a5ffedbba901532771aadc5d
+)
+FetchContent_Populate(minsa)
+
+set(MINSA_ANDROID_LIB_DIR "${minsa_SOURCE_DIR}/libs/android/arm64-v8a")
+if(NOT EXISTS "${MINSA_ANDROID_LIB_DIR}/libminsa.so")
+    message(FATAL_ERROR
+            "libminsa.so for arm64-v8a not found in the Minsa checkout: "
+            "${MINSA_ANDROID_LIB_DIR}")
+endif()
+
+add_library(minsa_prebuilt SHARED IMPORTED)
+set_target_properties(minsa_prebuilt PROPERTIES
+    IMPORTED_LOCATION "${MINSA_ANDROID_LIB_DIR}/libminsa.so"
+    IMPORTED_SONAME "libminsa.so"
+    INTERFACE_INCLUDE_DIRECTORIES "${minsa_SOURCE_DIR}/include"
+    INTERFACE_COMPILE_FEATURES "cxx_std_20"
+)
+
 add_library(${MOD_LIBRARY_NAME} SHARED
     src/main.cpp
     src/mod/MyMod.cpp
@@ -57,15 +84,19 @@ target_compile_options(${MOD_LIBRARY_NAME}
         $<$<COMPILE_LANG_AND_ID:CXX,Clang,GNU>:-fvisibility=hidden -fvisibility-inlines-hidden>
 )
 
-# 16 KiB page alignment, required by modern Android devices.
+# 16 KiB page alignment (required by modern Android devices) plus an $ORIGIN
+# rpath so libminsa.so is found next to liblmod.so inside the mod folder at
+# runtime.
 target_link_options(${MOD_LIBRARY_NAME}
     PRIVATE
         "-Wl,-z,max-page-size=16384"
+        "-Wl,-rpath,\$ORIGIN"
 )
 
 find_library(log-lib log REQUIRED)
 target_link_libraries(${MOD_LIBRARY_NAME} PRIVATE
     preloader
+    minsa_prebuilt
     ${log-lib}
 )
 
@@ -86,7 +117,7 @@ configure_file(
 )
 
 # Package the .levipack: a ZIP containing <MOD_ID>/ with manifest.json,
-# lib<MOD_LIBRARY_NAME>.so and config/.
+# lib<MOD_LIBRARY_NAME>.so, libminsa.so and config/.
 set(LEVI_PACKAGE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/package")
 set(LEVI_PACKAGE_MOD_DIR "${LEVI_PACKAGE_ROOT}/${MOD_ID}")
 set(LEVI_PACKAGE_FILE "${CMAKE_CURRENT_BINARY_DIR}/${MOD_ID}-${MOD_VERSION}-${CMAKE_ANDROID_ARCH_ABI}.levipack")
@@ -95,6 +126,8 @@ add_custom_target(${MOD_ID}_package
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${LEVI_PACKAGE_ROOT}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVI_PACKAGE_MOD_DIR}"
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${MOD_LIBRARY_NAME}>" "${LEVI_PACKAGE_MOD_DIR}/lib${MOD_LIBRARY_NAME}.so"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${MINSA_ANDROID_LIB_DIR}/libminsa.so" "${LEVI_PACKAGE_MOD_DIR}/libminsa.so"
+    COMMAND "${CMAKE_STRIP}" --strip-unneeded "${LEVI_PACKAGE_MOD_DIR}/libminsa.so"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "${LEVI_PACKAGE_MOD_DIR}/manifest.json"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/config" "${LEVI_PACKAGE_MOD_DIR}/config"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${LEVI_PACKAGE_ROOT}" "${CMAKE_COMMAND}" -E tar "cf" "${LEVI_PACKAGE_FILE}" --format=zip "${MOD_ID}"
