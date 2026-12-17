@@ -56,10 +56,31 @@ if(NOT EXISTS "${MINSA_ANDROID_LIB_DIR}/libminsa.so")
             "${MINSA_ANDROID_LIB_DIR}")
 endif()
 
+# LeviLauncher's .levipack validation (FileHandler.isValidZipModPackage)
+# accepts exactly ONE *.so entry per package, so the bundled Minsa runtime
+# must not ship under a *.so name. Patch its SONAME to "libminsa" and ship it
+# under that name; liblmod.so links against the patched copy so its DT_NEEDED
+# matches, and the dynamic linker finds it via RPATH $ORIGIN.
+find_program(PYTHON3_EXECUTABLE python3)
+if(NOT PYTHON3_EXECUTABLE)
+    message(FATAL_ERROR "python3 is required to patch the Minsa SONAME")
+endif()
+set(MINSA_PATCHED_LIB "${CMAKE_CURRENT_BINARY_DIR}/minsa-patched/libminsa.so")
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/minsa-patched")
+execute_process(
+    COMMAND "${PYTHON3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/scripts/patch-minsa-soname.py"
+            "${MINSA_ANDROID_LIB_DIR}/libminsa.so" "${MINSA_PATCHED_LIB}"
+    RESULT_VARIABLE MINSA_PATCH_RESULT
+)
+if(NOT MINSA_PATCH_RESULT EQUAL 0)
+    message(FATAL_ERROR "Failed to patch the Minsa SONAME")
+endif()
+
 add_library(minsa_prebuilt SHARED IMPORTED)
 set_target_properties(minsa_prebuilt PROPERTIES
-    IMPORTED_LOCATION "${MINSA_ANDROID_LIB_DIR}/libminsa.so"
-    IMPORTED_SONAME "libminsa.so"
+    IMPORTED_LOCATION "${MINSA_PATCHED_LIB}"
+    IMPORTED_SONAME "libminsa"
     INTERFACE_INCLUDE_DIRECTORIES "${minsa_SOURCE_DIR}/include"
     INTERFACE_COMPILE_FEATURES "cxx_std_20"
 )
@@ -117,7 +138,7 @@ configure_file(
 )
 
 # Package the .levipack: a ZIP containing <MOD_ID>/ with manifest.json,
-# lib<MOD_LIBRARY_NAME>.so, libminsa.so and config/.
+# lib<MOD_LIBRARY_NAME>.so, libminsa and config/.
 set(LEVI_PACKAGE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/package")
 set(LEVI_PACKAGE_MOD_DIR "${LEVI_PACKAGE_ROOT}/${MOD_ID}")
 set(LEVI_PACKAGE_FILE "${CMAKE_CURRENT_BINARY_DIR}/${MOD_ID}-${MOD_VERSION}-${CMAKE_ANDROID_ARCH_ABI}.levipack")
@@ -126,8 +147,8 @@ add_custom_target(${MOD_ID}_package
     COMMAND "${CMAKE_COMMAND}" -E rm -rf "${LEVI_PACKAGE_ROOT}"
     COMMAND "${CMAKE_COMMAND}" -E make_directory "${LEVI_PACKAGE_MOD_DIR}"
     COMMAND "${CMAKE_COMMAND}" -E copy "$<TARGET_FILE:${MOD_LIBRARY_NAME}>" "${LEVI_PACKAGE_MOD_DIR}/lib${MOD_LIBRARY_NAME}.so"
-    COMMAND "${CMAKE_COMMAND}" -E copy "${MINSA_ANDROID_LIB_DIR}/libminsa.so" "${LEVI_PACKAGE_MOD_DIR}/libminsa.so"
-    COMMAND "${CMAKE_STRIP}" --strip-unneeded "${LEVI_PACKAGE_MOD_DIR}/libminsa.so"
+    COMMAND "${CMAKE_COMMAND}" -E copy "${MINSA_PATCHED_LIB}" "${LEVI_PACKAGE_MOD_DIR}/libminsa"
+    COMMAND "${CMAKE_STRIP}" --strip-unneeded "${LEVI_PACKAGE_MOD_DIR}/libminsa"
     COMMAND "${CMAKE_COMMAND}" -E copy "${CMAKE_CURRENT_BINARY_DIR}/manifest.json" "${LEVI_PACKAGE_MOD_DIR}/manifest.json"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/config" "${LEVI_PACKAGE_MOD_DIR}/config"
     COMMAND "${CMAKE_COMMAND}" -E chdir "${LEVI_PACKAGE_ROOT}" "${CMAKE_COMMAND}" -E tar "cf" "${LEVI_PACKAGE_FILE}" --format=zip "${MOD_ID}"
