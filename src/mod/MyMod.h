@@ -2,6 +2,8 @@
 
 #include <pl/Mod.hpp>
 
+#include "minsa/api/Minsa.h"
+
 namespace lmod {
 
 class LMod {
@@ -19,6 +21,8 @@ class LMod {
 
   private:
     pl::mod::NativeMod &mSelf;
+    // Minsa logger; ConsoleSink writes to logcat on Android.
+    minsa::io::Logger mMinSaLog{"Hello Log"};
 };
 
 } // namespace lmod
